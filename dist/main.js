@@ -57,6 +57,19 @@ exports.vitePlugin = vitePlugin;
 exports.webpackPlugin = webpackPlugin;
 const path = __importStar(require("path"));
 const NODE_MODULES_SEGMENT = path.sep + 'node_modules' + path.sep;
+function isBarePackageSpecifier(from) {
+    if (!from)
+        return false;
+    if (path.isAbsolute(from))
+        return false;
+    if (from.startsWith('.'))
+        return false;
+    // Schemes like virtual:, node:, http:, vite: — not npm packages.
+    // Scoped packages (@org/pkg) are kept.
+    if (!from.startsWith('@') && from.split(path.sep)[0].includes(':'))
+        return false;
+    return true;
+}
 // =====================================================================
 // Vite / Rollup — walks each module's AST from `moduleParsed`.
 // =====================================================================
@@ -231,6 +244,8 @@ function vitePlugin(options = {}) {
             for (const imp of imports) {
                 if (!imp.resolvedFrom || !imp.resolvedFrom.includes(NODE_MODULES_SEGMENT))
                     continue;
+                if (!isBarePackageSpecifier(imp.from))
+                    continue;
                 let set = packageMapping.get(imp.from);
                 if (!set) {
                     set = new Set();
@@ -300,7 +315,9 @@ function webpackPlugin(options = {}) {
                                     continue;
                                 importSeen.add(key);
                                 imports.push({ from, resolvedFrom, imported, local });
-                                if (resolvedFrom && resolvedFrom.includes(NODE_MODULES_SEGMENT)) {
+                                if (resolvedFrom &&
+                                    resolvedFrom.includes(NODE_MODULES_SEGMENT) &&
+                                    isBarePackageSpecifier(from)) {
                                     let set = packageMapping.get(from);
                                     if (!set) {
                                         set = new Set();
