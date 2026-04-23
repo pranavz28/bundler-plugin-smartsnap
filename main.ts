@@ -19,6 +19,10 @@
  * No extra deps. Each plugin uses its bundler's native parsed graph.
  */
 
+import * as path from 'path';
+
+const NODE_MODULES_SEGMENT = path.sep + 'node_modules' + path.sep;
+
 interface Options {
   /** File name, emitted as a bundle asset alongside the rest of the build. */
   outFile?: string;
@@ -49,11 +53,13 @@ export function vitePlugin(options: Options = {}) {
     string,
     { imports: ImportEntry[]; passThroughExports: ExportEntry[]; nonPassThroughExports: ExportEntry[] }
   >();
+  const packageMapping = new Map<string, Set<string>>();
 
   return {
     name: 'enriched-stats',
 
     async moduleParsed(this: any, info: any) {
+      if (info.id.includes(NODE_MODULES_SEGMENT)) return;
       const ast = info.ast;
       if (!ast || !ast.body) return;
 
@@ -194,6 +200,13 @@ export function vitePlugin(options: Options = {}) {
       await resolve(imports);
       await resolve(passThroughExports);
 
+      for (const imp of imports) {
+        if (!imp.resolvedFrom || !imp.resolvedFrom.includes(NODE_MODULES_SEGMENT)) continue;
+        let set = packageMapping.get(imp.from);
+        if (!set) { set = new Set(); packageMapping.set(imp.from, set); }
+        set.add(imp.imported);
+      }
+
       analysisByModule.set(info.id, { imports, passThroughExports, nonPassThroughExports });
     },
 
@@ -205,10 +218,12 @@ export function vitePlugin(options: Options = {}) {
         if (!a.imports.length && !a.passThroughExports.length && !a.nonPassThroughExports.length) continue;
         modules.push({ id, ...a });
       }
+      const package_mapping: Record<string, string[]> = {};
+      for (const [from, set] of packageMapping) package_mapping[from] = [...set];
       this.emitFile({
         type: 'asset',
         fileName: outFile,
-        source: JSON.stringify({ modules }, null, 2),
+        source: JSON.stringify({ modules, package_mapping }, null, 2),
       });
     },
   };
@@ -231,10 +246,12 @@ export function webpackPlugin(options: Options = {}) {
           (modules: Iterable<any>) => {
             const { moduleGraph } = compilation;
             const out: any[] = [];
+            const packageMapping = new Map<string, Set<string>>();
 
             for (const m of modules) {
               if (!m.resource) continue;
               const id = m.resource as string;
+              if (id.includes(NODE_MODULES_SEGMENT)) continue;
 
               const imports: ImportEntry[] = [];
               const passThroughExports: ExportEntry[] = [];
@@ -255,6 +272,11 @@ export function webpackPlugin(options: Options = {}) {
                   if (importSeen.has(key)) continue;
                   importSeen.add(key);
                   imports.push({ from, resolvedFrom, imported, local });
+                  if (resolvedFrom && resolvedFrom.includes(NODE_MODULES_SEGMENT)) {
+                    let set = packageMapping.get(from);
+                    if (!set) { set = new Set(); packageMapping.set(from, set); }
+                    set.add(imported);
+                  }
                 } else if (cname === 'HarmonyExportImportedSpecifierDependency') {
                   // Webpack merges `export { X } from 'y'` and the split
                   // pattern (`import { X }; export { X };`) into this class
@@ -289,11 +311,17 @@ export function webpackPlugin(options: Options = {}) {
               }
             }
 
+            const package_mapping: Record<string, string[]> = {};
+            for (const [from, set] of packageMapping) package_mapping[from] = [...set];
+
             const RawSource =
               compiler.webpack?.sources?.RawSource ??
               // eslint-disable-next-line @typescript-eslint/no-var-requires
               require('webpack-sources').RawSource;
-            compilation.emitAsset(outFile, new RawSource(JSON.stringify({ modules: out }, null, 2)));
+            compilation.emitAsset(
+              outFile,
+              new RawSource(JSON.stringify({ modules: out, package_mapping }, null, 2)),
+            );
           },
         );
       });

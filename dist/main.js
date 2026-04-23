@@ -19,18 +19,56 @@
  *
  * No extra deps. Each plugin uses its bundler's native parsed graph.
  */
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.vitePlugin = vitePlugin;
 exports.webpackPlugin = webpackPlugin;
+const path = __importStar(require("path"));
+const NODE_MODULES_SEGMENT = path.sep + 'node_modules' + path.sep;
 // =====================================================================
 // Vite / Rollup — walks each module's AST from `moduleParsed`.
 // =====================================================================
 function vitePlugin(options = {}) {
     const outFile = options.outFile ?? 'enriched-stats.json';
     const analysisByModule = new Map();
+    const packageMapping = new Map();
     return {
         name: 'enriched-stats',
         async moduleParsed(info) {
+            if (info.id.includes(NODE_MODULES_SEGMENT))
+                return;
             const ast = info.ast;
             if (!ast || !ast.body)
                 return;
@@ -188,6 +226,16 @@ function vitePlugin(options = {}) {
             };
             await resolve(imports);
             await resolve(passThroughExports);
+            for (const imp of imports) {
+                if (!imp.resolvedFrom || !imp.resolvedFrom.includes(NODE_MODULES_SEGMENT))
+                    continue;
+                let set = packageMapping.get(imp.from);
+                if (!set) {
+                    set = new Set();
+                    packageMapping.set(imp.from, set);
+                }
+                set.add(imp.imported);
+            }
             analysisByModule.set(info.id, { imports, passThroughExports, nonPassThroughExports });
         },
         generateBundle() {
@@ -200,10 +248,13 @@ function vitePlugin(options = {}) {
                     continue;
                 modules.push({ id, ...a });
             }
+            const package_mapping = {};
+            for (const [from, set] of packageMapping)
+                package_mapping[from] = [...set];
             this.emitFile({
                 type: 'asset',
                 fileName: outFile,
-                source: JSON.stringify({ modules }, null, 2),
+                source: JSON.stringify({ modules, package_mapping }, null, 2),
             });
         },
     };
@@ -221,10 +272,13 @@ function webpackPlugin(options = {}) {
                 compilation.hooks.afterOptimizeDependencies.tap('EnrichedStatsPlugin', (modules) => {
                     const { moduleGraph } = compilation;
                     const out = [];
+                    const packageMapping = new Map();
                     for (const m of modules) {
                         if (!m.resource)
                             continue;
                         const id = m.resource;
+                        if (id.includes(NODE_MODULES_SEGMENT))
+                            continue;
                         const imports = [];
                         const passThroughExports = [];
                         const nonPassThroughExports = [];
@@ -242,6 +296,14 @@ function webpackPlugin(options = {}) {
                                     continue;
                                 importSeen.add(key);
                                 imports.push({ from, resolvedFrom, imported, local });
+                                if (resolvedFrom && resolvedFrom.includes(NODE_MODULES_SEGMENT)) {
+                                    let set = packageMapping.get(from);
+                                    if (!set) {
+                                        set = new Set();
+                                        packageMapping.set(from, set);
+                                    }
+                                    set.add(imported);
+                                }
                             }
                             else if (cname === 'HarmonyExportImportedSpecifierDependency') {
                                 // Webpack merges `export { X } from 'y'` and the split
@@ -276,10 +338,13 @@ function webpackPlugin(options = {}) {
                             out.push({ id, imports, passThroughExports, nonPassThroughExports });
                         }
                     }
+                    const package_mapping = {};
+                    for (const [from, set] of packageMapping)
+                        package_mapping[from] = [...set];
                     const RawSource = compiler.webpack?.sources?.RawSource ??
                         // eslint-disable-next-line @typescript-eslint/no-var-requires
                         require('webpack-sources').RawSource;
-                    compilation.emitAsset(outFile, new RawSource(JSON.stringify({ modules: out }, null, 2)));
+                    compilation.emitAsset(outFile, new RawSource(JSON.stringify({ modules: out, package_mapping }, null, 2)));
                 });
             });
         },
