@@ -67,6 +67,8 @@ function vitePlugin(options = {}) {
     return {
         name: 'enriched-stats',
         async moduleParsed(info) {
+            if (!path.isAbsolute(info.id))
+                return;
             if (info.id.includes(NODE_MODULES_SEGMENT))
                 return;
             const ast = info.ast;
@@ -277,6 +279,8 @@ function webpackPlugin(options = {}) {
                         if (!m.resource)
                             continue;
                         const id = m.resource;
+                        if (!path.isAbsolute(id))
+                            continue;
                         if (id.includes(NODE_MODULES_SEGMENT))
                             continue;
                         const imports = [];
