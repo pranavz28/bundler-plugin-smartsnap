@@ -23,6 +23,15 @@ import * as path from 'path';
 
 const NODE_MODULES_SEGMENT = path.sep + 'node_modules' + path.sep;
 
+// 32 hex chars: first 16 = Date.now() in hex (decode via parseInt(id.slice(0,16),16)), last 16 = random.
+function generateBuildId(): string {
+  const timestamp = Date.now().toString(16).padStart(16, '0');
+  const random =
+    Math.random().toString(16).slice(2).padEnd(13, '0') +
+    Math.random().toString(16).slice(2).padEnd(13, '0');
+  return timestamp + random.slice(0, 16);
+}
+
 function isBarePackageSpecifier(from: string): boolean {
   if (!from) return false;
   if (path.isAbsolute(from)) return false;
@@ -235,7 +244,7 @@ export function vitePlugin(options: Options = {}) {
       this.emitFile({
         type: 'asset',
         fileName: outFile,
-        source: JSON.stringify({ modules, package_mapping }, null, 2),
+        source: JSON.stringify({ buildId: generateBuildId(), modules, package_mapping }, null, 2),
       });
     },
   };
@@ -337,7 +346,9 @@ export function webpackPlugin(options: Options = {}) {
               require('webpack-sources').RawSource;
             compilation.emitAsset(
               outFile,
-              new RawSource(JSON.stringify({ modules: out, package_mapping }, null, 2)),
+              new RawSource(
+                JSON.stringify({ buildId: generateBuildId(), modules: out, package_mapping }, null, 2),
+              ),
             );
           },
         );
