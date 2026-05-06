@@ -1,6 +1,6 @@
 {
   "name": "bundler-plugin-smartsnap",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Vite/Rollup and Webpack plugins that emit enriched-stats.json describing each module's imports and exports.",
   "main": "dist/main.js",
   "types": "dist/main.d.ts",

@@ -4,6 +4,14 @@
  *   passThroughExports     — imports that get re-exported without being used
  *   nonPassThroughExports  — everything else that this module exports
  *
+ * Each `imports[i]` and `passThroughExports[i]` is self-describing:
+ *   { type: 'src',    source: <absolute file path>, ... }
+ *   { type: 'module', source: <bare package name>,  ... }
+ *
+ * Subpath specifiers like `@heroicons/react/20/solid` collapse onto their
+ * package root (`@heroicons/react`), so a single dependency vertex covers
+ * every entry-point of the package downstream.
+ *
  * Usage inside a Storybook config:
  *
  *   viteFinal: (config) => {

@@ -4,6 +4,14 @@
  *   passThroughExports     — imports that get re-exported without being used
  *   nonPassThroughExports  — everything else that this module exports
  *
+ * Each `imports[i]` and `passThroughExports[i]` is self-describing:
+ *   { type: 'src',    source: <absolute file path>, ... }
+ *   { type: 'module', source: <bare package name>,  ... }
+ *
+ * Subpath specifiers like `@heroicons/react/20/solid` collapse onto their
+ * package root (`@heroicons/react`), so a single dependency vertex covers
+ * every entry-point of the package downstream.
+ *
  * Usage inside a Storybook config:
  *
  *   viteFinal: (config) => {
@@ -42,6 +50,30 @@ function isBarePackageSpecifier(from: string): boolean {
   return true;
 }
 
+// '@scope/pkg/sub/path' -> '@scope/pkg' ; 'lodash/fp' -> 'lodash' ; 'react' -> 'react'.
+// Subpath-aware so `@heroicons/react/20/solid` and `@heroicons/react/24/outline`
+// project onto the same package name in the emitted output.
+function bareName(specifier: string): string {
+  if (specifier.startsWith('@')) {
+    const parts = specifier.split('/');
+    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
+  }
+  const idx = specifier.indexOf('/');
+  return idx === -1 ? specifier : specifier.slice(0, idx);
+}
+
+// Self-describing classification of one import / pass-through entry. Produces
+// the public `type` + `source` pair: 'module' carries the bare package name;
+// 'src' carries the resolved absolute path of the source file (or `from` as a
+// last-resort fallback when resolution failed).
+function classify(from: string, resolvedFrom: string | null):
+  { type: 'src' | 'module'; source: string } {
+  if (isBarePackageSpecifier(from)) {
+    return { type: 'module', source: bareName(from) };
+  }
+  return { type: 'src', source: resolvedFrom ?? from };
+}
+
 interface Options {
   /** File name, emitted as a bundle asset alongside the rest of the build. */
   outFile?: string;
@@ -62,6 +94,32 @@ interface ExportEntry {
   kind: 'direct' | 'star' | 'split' | 'declaration' | 'default' | 'local';
 }
 
+// Public output shapes — this is what consumers see in `enriched-stats.json`.
+interface ImportOut {
+  type: 'src' | 'module';
+  source: string;
+  imported: string;
+  local: string;
+}
+
+interface PassThroughOut {
+  type: 'src' | 'module';
+  source: string;
+  originalName: string | null;
+  exportedAs: string;
+  kind: ExportEntry['kind'];
+}
+
+function emitImport(e: ImportEntry): ImportOut {
+  const { type, source } = classify(e.from, e.resolvedFrom);
+  return { type, source, imported: e.imported, local: e.local };
+}
+
+function emitPassThrough(e: ExportEntry): PassThroughOut {
+  const { type, source } = classify(e.from ?? '', e.resolvedFrom ?? null);
+  return { type, source, originalName: e.originalName, exportedAs: e.exportedAs, kind: e.kind };
+}
+
 // =====================================================================
 // Vite / Rollup — walks each module's AST from `moduleParsed`.
 // =====================================================================
@@ -72,7 +130,6 @@ export function vitePlugin(options: Options = {}) {
     string,
     { imports: ImportEntry[]; passThroughExports: ExportEntry[]; nonPassThroughExports: ExportEntry[] }
   >();
-  const packageMapping = new Map<string, Set<string>>();
 
   return {
     name: 'enriched-stats',
@@ -220,14 +277,6 @@ export function vitePlugin(options: Options = {}) {
       await resolve(imports);
       await resolve(passThroughExports);
 
-      for (const imp of imports) {
-        if (!imp.resolvedFrom || !imp.resolvedFrom.includes(NODE_MODULES_SEGMENT)) continue;
-        if (!isBarePackageSpecifier(imp.from)) continue;
-        let set = packageMapping.get(imp.from);
-        if (!set) { set = new Set(); packageMapping.set(imp.from, set); }
-        set.add(imp.imported);
-      }
-
       analysisByModule.set(info.id, { imports, passThroughExports, nonPassThroughExports });
     },
 
@@ -237,14 +286,17 @@ export function vitePlugin(options: Options = {}) {
         const a = analysisByModule.get(id);
         if (!a) continue;
         if (!a.imports.length && !a.passThroughExports.length && !a.nonPassThroughExports.length) continue;
-        modules.push({ id, ...a });
+        modules.push({
+          id,
+          imports: a.imports.map(emitImport),
+          passThroughExports: a.passThroughExports.map(emitPassThrough),
+          nonPassThroughExports: a.nonPassThroughExports,
+        });
       }
-      const package_mapping: Record<string, string[]> = {};
-      for (const [from, set] of packageMapping) package_mapping[from] = [...set];
       this.emitFile({
         type: 'asset',
         fileName: outFile,
-        source: JSON.stringify({ buildId: generateBuildId(), modules, package_mapping }, null, 2),
+        source: JSON.stringify({ buildId: generateBuildId(), modules }, null, 2),
       });
     },
   };
@@ -267,7 +319,6 @@ export function webpackPlugin(options: Options = {}) {
           (modules: Iterable<any>) => {
             const { moduleGraph } = compilation;
             const out: any[] = [];
-            const packageMapping = new Map<string, Set<string>>();
 
             for (const m of modules) {
               if (!m.resource) continue;
@@ -294,15 +345,6 @@ export function webpackPlugin(options: Options = {}) {
                   if (importSeen.has(key)) continue;
                   importSeen.add(key);
                   imports.push({ from, resolvedFrom, imported, local });
-                  if (
-                    resolvedFrom &&
-                    resolvedFrom.includes(NODE_MODULES_SEGMENT) &&
-                    isBarePackageSpecifier(from)
-                  ) {
-                    let set = packageMapping.get(from);
-                    if (!set) { set = new Set(); packageMapping.set(from, set); }
-                    set.add(imported);
-                  }
                 } else if (cname === 'HarmonyExportImportedSpecifierDependency') {
                   // Webpack merges `export { X } from 'y'` and the split
                   // pattern (`import { X }; export { X };`) into this class
@@ -333,12 +375,14 @@ export function webpackPlugin(options: Options = {}) {
               }
 
               if (imports.length || passThroughExports.length || nonPassThroughExports.length) {
-                out.push({ id, imports, passThroughExports, nonPassThroughExports });
+                out.push({
+                  id,
+                  imports: imports.map(emitImport),
+                  passThroughExports: passThroughExports.map(emitPassThrough),
+                  nonPassThroughExports,
+                });
               }
             }
-
-            const package_mapping: Record<string, string[]> = {};
-            for (const [from, set] of packageMapping) package_mapping[from] = [...set];
 
             const RawSource =
               compiler.webpack?.sources?.RawSource ??
@@ -347,7 +391,7 @@ export function webpackPlugin(options: Options = {}) {
             compilation.emitAsset(
               outFile,
               new RawSource(
-                JSON.stringify({ buildId: generateBuildId(), modules: out, package_mapping }, null, 2),
+                JSON.stringify({ buildId: generateBuildId(), modules: out }, null, 2),
               ),
             );
           },
