@@ -40,6 +40,40 @@ function generateBuildId(): string {
   return timestamp + random.slice(0, 16);
 }
 
+// Walks an ESTree binding pattern (Identifier, ObjectPattern, ArrayPattern,
+// AssignmentPattern with default, RestElement) and returns every locally-
+// bound identifier name. Used to enumerate names produced by destructuring
+// `export const { a, b: aliased, ...rest } = ...` / `export const [a, b] = ...`,
+// which the simple `id.type === 'Identifier'` check misses.
+function collectPatternIdentifiers(pattern: any): string[] {
+  const out: string[] = [];
+  const visit = (n: any): void => {
+    if (!n) return;
+    switch (n.type) {
+      case 'Identifier':
+        if (n.name) out.push(n.name);
+        return;
+      case 'ObjectPattern':
+        for (const prop of n.properties || []) {
+          if (prop.type === 'Property') visit(prop.value);
+          else if (prop.type === 'RestElement') visit(prop.argument);
+        }
+        return;
+      case 'ArrayPattern':
+        for (const el of n.elements || []) visit(el);
+        return;
+      case 'AssignmentPattern':
+        visit(n.left);
+        return;
+      case 'RestElement':
+        visit(n.argument);
+        return;
+    }
+  };
+  visit(pattern);
+  return out;
+}
+
 function isBarePackageSpecifier(from: string): boolean {
   if (!from) return false;
   if (path.isAbsolute(from)) return false;
@@ -143,7 +177,16 @@ export function vitePlugin(options: Options = {}) {
       const imports: ImportEntry[] = [];
       const importedLocals = new Map<string, { source: string; imported: string }>();
       const directReExports: ExportEntry[] = [];
-      const locallyExported = new Map<string, string>();
+      // One local binding can be re-exported under multiple aliases in the
+      // same `export { ... }` (e.g. `export { X, X as Y }` in a barrel file),
+      // so the value is a Set of aliases — not a single string. Using a Map
+      // here would silently drop every alias except the last visited.
+      const locallyExported = new Map<string, Set<string>>();
+      const addLocallyExported = (local: string, exportedAs: string) => {
+        let set = locallyExported.get(local);
+        if (!set) { set = new Set(); locallyExported.set(local, set); }
+        set.add(exportedAs);
+      };
       const declaredExports: ExportEntry[] = [];
       let defaultExport: ExportEntry | null = null;
       const uses = new Set<string>();
@@ -189,7 +232,7 @@ export function vitePlugin(options: Options = {}) {
           });
         } else if (node.type === 'ExportNamedDeclaration' && !node.source) {
           for (const spec of node.specifiers || []) {
-            locallyExported.set(
+            addLocallyExported(
               spec.local.name ?? spec.local.value,
               spec.exported.name ?? spec.exported.value,
             );
@@ -197,10 +240,14 @@ export function vitePlugin(options: Options = {}) {
           if (node.declaration) {
             if (node.declaration.type === 'VariableDeclaration') {
               for (const d of node.declaration.declarations || []) {
-                if (d.id?.type === 'Identifier') {
+                // Handles plain `export const X = ...`, destructuring
+                // `export const { a, b: aliased, ...rest } = ...`, and
+                // array patterns `export const [a, b] = ...` — anywhere
+                // a binding name appears in the declarator's id.
+                for (const name of collectPatternIdentifiers(d.id)) {
                   declaredExports.push({
-                    exportedAs: d.id.name,
-                    originalName: d.id.name,
+                    exportedAs: name,
+                    originalName: name,
                     kind: 'declaration',
                   });
                 }
@@ -218,7 +265,7 @@ export function vitePlugin(options: Options = {}) {
           if (node.declaration.type === 'Identifier') {
             const name = node.declaration.name;
             if (importedLocals.has(name)) {
-              locallyExported.set(name, 'default');
+              addLocallyExported(name, 'default');
             } else {
               defaultExport = { exportedAs: 'default', originalName: name, kind: 'default' };
             }
@@ -238,25 +285,30 @@ export function vitePlugin(options: Options = {}) {
       const splitPassThrough: ExportEntry[] = [];
       const passThroughLocals = new Set<string>();
       for (const [local, { source, imported }] of importedLocals) {
-        if (!locallyExported.has(local)) continue;
+        const aliases = locallyExported.get(local);
+        if (!aliases) continue;
         if (uses.has(local)) continue;
-        splitPassThrough.push({
-          from: source,
-          originalName: imported,
-          exportedAs: locallyExported.get(local)!,
-          kind: 'split',
-        });
+        for (const exportedAs of aliases) {
+          splitPassThrough.push({
+            from: source,
+            originalName: imported,
+            exportedAs,
+            kind: 'split',
+          });
+        }
         passThroughLocals.add(local);
       }
 
       const nonPassThroughExports: ExportEntry[] = [...declaredExports];
       if (defaultExport) nonPassThroughExports.push(defaultExport);
-      for (const [local, exportedAs] of locallyExported) {
+      for (const [local, aliases] of locallyExported) {
         if (passThroughLocals.has(local)) continue;
-        if (exportedAs === 'default' && importedLocals.has(local)) {
-          nonPassThroughExports.push({ exportedAs: 'default', originalName: local, kind: 'default' });
-        } else {
-          nonPassThroughExports.push({ exportedAs, originalName: local, kind: 'local' });
+        for (const exportedAs of aliases) {
+          if (exportedAs === 'default' && importedLocals.has(local)) {
+            nonPassThroughExports.push({ exportedAs: 'default', originalName: local, kind: 'default' });
+          } else {
+            nonPassThroughExports.push({ exportedAs, originalName: local, kind: 'local' });
+          }
         }
       }
 
