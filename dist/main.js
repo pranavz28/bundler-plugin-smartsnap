@@ -408,17 +408,23 @@ function webpackPlugin(options = {}) {
                                 imports.push({ from, resolvedFrom, imported, local });
                             }
                             else if (cname === 'HarmonyExportImportedSpecifierDependency') {
-                                // Webpack merges `export { X } from 'y'` and the split
-                                // pattern (`import { X }; export { X };`) into this class
-                                // during dependency optimization. Either way → pass-through.
+                                // Webpack merges `export { X } from 'y'`, the split pattern
+                                // (`import { X }; export { X };`), bare `export * from 'y'`,
+                                // and namespace re-exports (`export * as ns from 'y'`) all
+                                // into this class. `dep.ids` is the property path into the
+                                // upstream — empty array means "the whole namespace", which
+                                // is the namespace-export shape. `dep.name` is the local
+                                // alias (undefined for bare star).
+                                const ids = Array.isArray(dep.ids) ? dep.ids : [];
+                                const namespaceExport = ids.length === 0;
                                 const exportedAs = dep.name ?? '*';
-                                const originalName = (Array.isArray(dep.ids) && dep.ids[0]) || dep.name || '*';
+                                const originalName = namespaceExport ? '*' : ids[0];
                                 passThroughExports.push({
                                     from,
                                     resolvedFrom,
                                     originalName,
                                     exportedAs,
-                                    kind: dep.name ? 'direct' : 'star',
+                                    kind: namespaceExport ? 'star' : 'direct',
                                 });
                             }
                             else if (cname === 'HarmonyExportSpecifierDependency') {
