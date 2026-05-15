@@ -31,6 +31,14 @@ import * as path from 'path';
 
 const NODE_MODULES_SEGMENT = path.sep + 'node_modules' + path.sep;
 
+function resolveBundlerVersion(name: string): string | null {
+  try {
+    return require(`${name}/package.json`).version ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // 32 hex chars: first 16 = Date.now() in hex (decode via parseInt(id.slice(0,16),16)), last 16 = random.
 function generateBuildId(): string {
   const timestamp = Date.now().toString(16).padStart(16, '0');
@@ -345,10 +353,11 @@ export function vitePlugin(options: Options = {}) {
           nonPassThroughExports: a.nonPassThroughExports,
         });
       }
+      const bundler = { name: 'vite', version: resolveBundlerVersion('vite') };
       this.emitFile({
         type: 'asset',
         fileName: outFile,
-        source: JSON.stringify({ buildId: generateBuildId(), modules }, null, 2),
+        source: JSON.stringify({ buildId: generateBuildId(), bundler, modules }, null, 2),
       });
     },
   };
@@ -445,10 +454,14 @@ export function webpackPlugin(options: Options = {}) {
               compiler.webpack?.sources?.RawSource ??
               // eslint-disable-next-line @typescript-eslint/no-var-requires
               require('webpack-sources').RawSource;
+            const bundler = {
+              name: 'webpack',
+              version: compiler.webpack?.version ?? resolveBundlerVersion('webpack'),
+            };
             compilation.emitAsset(
               outFile,
               new RawSource(
-                JSON.stringify({ buildId: generateBuildId(), modules: out }, null, 2),
+                JSON.stringify({ buildId: generateBuildId(), bundler, modules: out }, null, 2),
               ),
             );
           },

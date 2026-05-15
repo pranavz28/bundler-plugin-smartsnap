@@ -65,6 +65,14 @@ exports.vitePlugin = vitePlugin;
 exports.webpackPlugin = webpackPlugin;
 const path = __importStar(require("path"));
 const NODE_MODULES_SEGMENT = path.sep + 'node_modules' + path.sep;
+function resolveBundlerVersion(name) {
+    try {
+        return require(`${name}/package.json`).version ?? null;
+    }
+    catch {
+        return null;
+    }
+}
 // 32 hex chars: first 16 = Date.now() in hex (decode via parseInt(id.slice(0,16),16)), last 16 = random.
 function generateBuildId() {
     const timestamp = Date.now().toString(16).padStart(16, '0');
@@ -360,10 +368,11 @@ function vitePlugin(options = {}) {
                     nonPassThroughExports: a.nonPassThroughExports,
                 });
             }
+            const bundler = { name: 'vite', version: resolveBundlerVersion('vite') };
             this.emitFile({
                 type: 'asset',
                 fileName: outFile,
-                source: JSON.stringify({ buildId: generateBuildId(), modules }, null, 2),
+                source: JSON.stringify({ buildId: generateBuildId(), bundler, modules }, null, 2),
             });
         },
     };
@@ -454,7 +463,11 @@ function webpackPlugin(options = {}) {
                     const RawSource = compiler.webpack?.sources?.RawSource ??
                         // eslint-disable-next-line @typescript-eslint/no-var-requires
                         require('webpack-sources').RawSource;
-                    compilation.emitAsset(outFile, new RawSource(JSON.stringify({ buildId: generateBuildId(), modules: out }, null, 2)));
+                    const bundler = {
+                        name: 'webpack',
+                        version: compiler.webpack?.version ?? resolveBundlerVersion('webpack'),
+                    };
+                    compilation.emitAsset(outFile, new RawSource(JSON.stringify({ buildId: generateBuildId(), bundler, modules: out }, null, 2)));
                 });
             });
         },
