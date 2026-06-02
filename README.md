@@ -1,4 +1,4 @@
-# bundler-plugin-smartsnap
+# @percy/bundler-plugin-smartsnap
 
 Vite/Rollup and Webpack plugins that emit an `enriched-stats.json` file alongside your build.
 
@@ -9,7 +9,7 @@ Vite/Rollup and Webpack plugins that emit an `enriched-stats.json` file alongsid
 ## Install
 
 ```bash
-npm install --save-dev bundler-plugin-smartsnap
+npm install --save-dev @percy/bundler-plugin-smartsnap
 ```
 
 The package has no runtime dependencies. `rollup`, `vite`, and `webpack` are optional peer dependencies — install whichever one your project uses.
@@ -23,7 +23,7 @@ Add `vitePlugin()` to the Vite plugin list inside `viteFinal`:
 ```ts
 // .storybook/main.ts
 import type { StorybookConfig } from '@storybook/react-vite';
-import { vitePlugin } from 'bundler-plugin-smartsnap';
+import { vitePlugin } from '@percy/bundler-plugin-smartsnap';
 
 const config: StorybookConfig = {
   stories: ['../src/**/*.stories.@(js|jsx|ts|tsx|mdx)'],
@@ -43,7 +43,7 @@ Push `webpackPlugin()` onto `config.plugins` inside `webpackFinal`:
 
 ```ts
 // .storybook/main.ts
-import { webpackPlugin } from 'bundler-plugin-smartsnap';
+import { webpackPlugin } from '@percy/bundler-plugin-smartsnap';
 
 module.exports = {
   stories: ['../src/**/*.stories.@(js|jsx|ts|tsx|mdx)'],

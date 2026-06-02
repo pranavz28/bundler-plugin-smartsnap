@@ -1,5 +1,5 @@
 {
-  "name": "bundler-plugin-smartsnap",
+  "name": "@percy/bundler-plugin-smartsnap",
   "version": "1.0.0",
   "description": "Vite/Rollup and Webpack plugins that emit enriched-stats.json describing each module's imports and exports.",
   "main": "dist/main.js",
@@ -8,8 +8,17 @@
     "dist",
     "main.ts"
   ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/percy/bundler-plugin-smartsnap"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "build": "tsc"
+    "build": "tsc",
+    "prepublishOnly": "npm run build"
   },
   "peerDependencies": {
     "rollup": "*",
